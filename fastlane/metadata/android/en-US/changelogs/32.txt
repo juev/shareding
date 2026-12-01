@@ -1,0 +1,1 @@
+Save HTTP and HTTPS links to linkding by choosing ShareDing from Android's Open with menu.
