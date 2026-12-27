@@ -3,6 +3,7 @@ package org.evsyukov.shareding
 import android.Manifest
 import android.content.ClipboardManager
 import android.content.Context
+import android.icu.text.RelativeDateTimeFormatter
 import android.os.Bundle
 import android.text.format.DateUtils
 import android.util.Log
@@ -381,6 +382,9 @@ private fun QueueScreen(bookmarks: List<Bookmark>, padding: PaddingValues, syncR
         return
     }
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val relativeDays = remember { RelativeDateTimeFormatter.getInstance() }
+    val calendarDate = remember { DateFormat.getDateInstance(DateFormat.MEDIUM) }
+    LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { now = System.currentTimeMillis() }
     LaunchedEffect(Unit) {
         while (true) {
             delay(DateUtils.MINUTE_IN_MILLIS)
@@ -410,9 +414,17 @@ private fun QueueScreen(bookmarks: List<Bookmark>, padding: PaddingValues, syncR
                             }
                             if (expanded) SelectionContainer { Column { details() } } else details()
                             Spacer(Modifier.height(4.dp))
-                            val age = if (now - bookmark.createdAt < DateUtils.MINUTE_IN_MILLIS) "Just now"
-                                else DateUtils.getRelativeTimeSpanString(bookmark.createdAt, now,
-                                    DateUtils.MINUTE_IN_MILLIS)
+                            val elapsed = now - bookmark.createdAt
+                            val age = when {
+                                elapsed in -DateUtils.MINUTE_IN_MILLIS until DateUtils.MINUTE_IN_MILLIS -> "Just now"
+                                elapsed >= 14 * DateUtils.DAY_IN_MILLIS ->
+                                    calendarDate.format(Date(bookmark.createdAt))
+                                elapsed >= DateUtils.DAY_IN_MILLIS -> relativeDays.formatNumeric(
+                                    -(elapsed / DateUtils.DAY_IN_MILLIS).toDouble(),
+                                    RelativeDateTimeFormatter.RelativeDateTimeUnit.DAY)
+                                else -> DateUtils.getRelativeTimeSpanString(
+                                    bookmark.createdAt, now, DateUtils.MINUTE_IN_MILLIS)
+                            }
                             Text(age.toString(), maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant)
