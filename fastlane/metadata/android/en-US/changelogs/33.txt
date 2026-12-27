@@ -1,0 +1,2 @@
+Bookmarks show as waiting while an interrupted sync is queued to retry.
+Recent bookmarks show how many days ago they were saved. Bookmarks 14 days or older show the calendar date.
