@@ -174,6 +174,7 @@ private fun ShareDingScreen(container: AppContainer) {
     val bookmarks = queue.orEmpty()
     val settings by container.settings.state.collectAsState()
     val workInfos by container.scheduler.workInfos.collectAsState(initial = emptyList())
+    val syncRunning = workInfos.any { it.state == WorkInfo.State.RUNNING }
     var selectedTab by rememberSaveable { mutableStateOf(0) }
     var showAdd by remember { mutableStateOf(false) }
     var deleteTarget by remember { mutableStateOf<Bookmark?>(null) }
@@ -272,8 +273,8 @@ private fun ShareDingScreen(container: AppContainer) {
         },
     ) { padding ->
         if (selectedTab == 0) Column(Modifier.fillMaxSize().padding(padding)) {
-            QueueSyncStatus(settings, workInfos, bookmarks.size)
-            QueueScreen(bookmarks, PaddingValues(0.dp),
+            QueueSyncStatus(settings, syncRunning, workInfos.any { !it.state.isFinished }, bookmarks.size)
+            QueueScreen(bookmarks, PaddingValues(0.dp), syncRunning,
             onAdd = { showAdd = true },
             onRetry = { bookmark ->
                 runQueueAction {
@@ -336,14 +337,13 @@ private fun ShareDingScreen(container: AppContainer) {
 }
 
 @Composable
-private fun QueueSyncStatus(settings: Settings, workInfos: List<WorkInfo>, queueCount: Int) {
-    val active = workInfos.filter { !it.state.isFinished }
+private fun QueueSyncStatus(settings: Settings, syncRunning: Boolean, syncScheduled: Boolean, queueCount: Int) {
     val blocked = SyncProblem.blocking(settings)
     val status = when {
-        active.any { it.state == WorkInfo.State.RUNNING } -> "Syncing…"
+        syncRunning -> "Syncing…"
         blocked == SyncProblem.NOT_CONFIGURED && queueCount > 0 -> "Set up linkding in Settings to sync"
         blocked != null && blocked != SyncProblem.NOT_CONFIGURED -> "Sync stopped · ${blocked.title}"
-        queueCount > 0 && active.isNotEmpty() -> "Waiting for network or retry"
+        queueCount > 0 && syncScheduled -> "Waiting for network or retry"
         else -> "Ready to sync"
     }
     Surface(tonalElevation = 1.dp) { Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
@@ -363,7 +363,7 @@ private fun QueueSyncStatus(settings: Settings, workInfos: List<WorkInfo>, queue
 }
 
 @Composable
-private fun QueueScreen(bookmarks: List<Bookmark>, padding: PaddingValues,
+private fun QueueScreen(bookmarks: List<Bookmark>, padding: PaddingValues, syncRunning: Boolean,
                         onAdd: () -> Unit, onRetry: (Bookmark) -> Unit, onDelete: (Bookmark) -> Unit) {
     if (bookmarks.isEmpty()) {
         Column(Modifier.fillMaxSize().padding(padding).padding(24.dp),
@@ -427,19 +427,21 @@ private fun QueueScreen(bookmarks: List<Bookmark>, padding: PaddingValues,
                     }
                     Spacer(Modifier.height(10.dp))
                     val failed = bookmark.status == "failed"
-                    val statusText = when (bookmark.status) {
-                        "failed" -> "Failed"
-                        "syncing" -> "Sending"
+                    // Room can retain "syncing" while WorkManager waits to retry an interrupted run.
+                    val sending = bookmark.status == "syncing" && syncRunning
+                    val statusText = when {
+                        failed -> "Failed"
+                        sending -> "Sending"
                         else -> "Waiting to sync"
                     }
-                    val statusBackground = when (bookmark.status) {
-                        "failed" -> MaterialTheme.colorScheme.errorContainer
-                        "syncing" -> MaterialTheme.colorScheme.primaryContainer
+                    val statusBackground = when {
+                        failed -> MaterialTheme.colorScheme.errorContainer
+                        sending -> MaterialTheme.colorScheme.primaryContainer
                         else -> MaterialTheme.colorScheme.surfaceVariant
                     }
-                    val statusForeground = when (bookmark.status) {
-                        "failed" -> MaterialTheme.colorScheme.onErrorContainer
-                        "syncing" -> MaterialTheme.colorScheme.onPrimaryContainer
+                    val statusForeground = when {
+                        failed -> MaterialTheme.colorScheme.onErrorContainer
+                        sending -> MaterialTheme.colorScheme.onPrimaryContainer
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
