@@ -2,6 +2,8 @@ package org.evsyukov.shareding
 
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.icu.text.RelativeDateTimeFormatter
+import android.text.format.DateUtils
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.SemanticsMatcher.Companion.expectValue
@@ -34,6 +36,8 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import org.evsyukov.shareding.sync.SyncWorker
+import java.text.DateFormat
+import java.util.Date
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
@@ -385,6 +389,38 @@ class QueueUiTest {
         compose.onNodeWithText("HTTP 503").assertIsDisplayed()
         compose.onNodeWithText("Retry").assertIsDisplayed()
         compose.onNodeWithText("attempts: 0", substring = true).assertDoesNotExist()
+    }
+
+    @Test fun ageLabelsStayWithTheirRowsAfterReopenAndScroll() {
+        clearQueue()
+        val dao = (compose.activity.application as ShareDingApplication).container.db.bookmarks()
+        val now = System.currentTimeMillis()
+        val relative = RelativeDateTimeFormatter.getInstance()
+        val dates = DateFormat.getDateInstance(DateFormat.MEDIUM)
+        val ages = listOf(21L, 14L, 13L, 7L, 2L, 1L, 0L, -2L)
+        val labels = ages.map { days ->
+            val createdAt = now - days * DateUtils.DAY_IN_MILLIS - 5_000
+            val url = "https://example.com/age/$days"
+            runBlocking { dao.insert(Bookmark(url = url, createdAt = createdAt)) }
+            val expected = when (days) {
+                21L, 14L -> dates.format(Date(createdAt))
+                13L, 7L, 2L, 1L -> relative.formatNumeric(
+                    -days.toDouble(), RelativeDateTimeFormatter.RelativeDateTimeUnit.DAY)
+                0L -> "Just now"
+                else -> DateUtils.getRelativeTimeSpanString(createdAt, now, DateUtils.MINUTE_IN_MILLIS).toString()
+            }
+            url to expected
+        }
+        try {
+            compose.activityRule.scenario.recreate()
+            compose.onNode(hasScrollAction()).assertIsDisplayed()
+            for ((url, label) in labels + labels.first()) {
+                compose.onNode(hasScrollAction()).performScrollToNode(hasText(url))
+                compose.onNode(hasText(url) and hasText(label)).assertIsDisplayed()
+            }
+        } finally {
+            clearQueue()
+        }
     }
 
     @Test fun interruptedBookmarkShowsWaitingUntilSyncNowRetriesIt() {
