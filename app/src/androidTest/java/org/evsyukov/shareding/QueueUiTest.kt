@@ -14,6 +14,7 @@ import androidx.compose.ui.test.assertHasClickAction
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isDisplayed
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -33,6 +34,7 @@ import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkInfo
 import org.evsyukov.shareding.sync.SyncWorker
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
@@ -383,6 +385,52 @@ class QueueUiTest {
         compose.onNodeWithText("HTTP 503").assertIsDisplayed()
         compose.onNodeWithText("Retry").assertIsDisplayed()
         compose.onNodeWithText("attempts: 0", substring = true).assertDoesNotExist()
+    }
+
+    @Test fun interruptedBookmarkShowsWaitingUntilSyncNowRetriesIt() {
+        val app = compose.activity.application as ShareDingApplication
+        val manager = WorkManager.getInstance(compose.activity)
+        val url = "https://example.com/interrupted"
+        val postStarted = CountDownLatch(1)
+        val allowResponse = CountDownLatch(1)
+        val tls = AndroidTestTls(androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().context)
+        MockWebServer().apply { tls.start(this) }.use { server ->
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    if (request.method != "POST") return MockResponse().setBody("{}")
+                    postStarted.countDown()
+                    return MockResponse().setResponseCode(
+                        if (allowResponse.await(15, TimeUnit.SECONDS)) 201 else 503)
+                }
+            }
+            clearQueue()
+            app.container.settings.save(tls.url(server), "test-token", "", true, false)
+            val delayed = OneTimeWorkRequestBuilder<SyncWorker>().setInitialDelay(1, TimeUnit.DAYS).build()
+            manager.enqueueUniqueWork("linkding-sync", ExistingWorkPolicy.REPLACE, delayed).result.get()
+            try {
+                runBlocking {
+                    app.container.db.bookmarks().insert(Bookmark(url = url, status = "syncing", attempts = 1))
+                }
+                compose.waitUntil(5_000) {
+                    compose.onNodeWithText(url).isDisplayed()
+                }
+                compose.onNodeWithText("Waiting to sync").assertIsDisplayed()
+                compose.onNodeWithText("Sending").assertDoesNotExist()
+                compose.onNodeWithContentDescription("Sync now").performClick()
+                compose.waitUntil(10_000) {
+                    postStarted.count == 0L && compose.onNodeWithText("Sending").isDisplayed()
+                }
+                allowResponse.countDown()
+                compose.waitUntil(10_000) { runBlocking { app.container.db.bookmarks().count() == 0 } }
+                val requests = List(server.requestCount) { server.takeRequest(1, TimeUnit.SECONDS) }
+                assertTrue(requests.any { it?.method == "POST" && it.body.readUtf8().contains(url) })
+            } finally {
+                allowResponse.countDown()
+                manager.cancelUniqueWork("linkding-sync").result.get()
+                app.container.settings.save("", null, "", true, false)
+                clearQueue()
+            }
+        }
     }
 
     @Test fun fullScreenFormSavesBookmarkLocally() {
